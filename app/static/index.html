@@ -1,0 +1,271 @@
+<!-- app/static/index.html -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AI Annotation Bot</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 18px; }
+      .row { display: flex; gap: 12px; flex-wrap: wrap; }
+      .card { border: 1px solid #ddd; border-radius: 10px; padding: 12px; min-width: 320px; flex: 1; }
+      textarea, input, select { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid #ccc; }
+      button { padding: 8px 12px; border-radius: 10px; border: 1px solid #888; background: #f7f7f7; cursor: pointer; }
+      button:hover { background: #efefef; }
+      .small { font-size: 12px; color: #555; }
+      pre { background: #f7f7f7; padding: 10px; border-radius: 10px; overflow: auto; }
+      .items { max-height: 280px; overflow: auto; border: 1px solid #eee; border-radius: 10px; padding: 8px; }
+      .item { padding: 6px; border-bottom: 1px solid #eee; cursor: pointer; }
+      .item:hover { background: #fafafa; }
+      .item.active { background: #eef6ff; }
+      .pill { display: inline-block; padding: 2px 8px; border: 1px solid #cfe; border-radius: 999px; margin: 2px; }
+    </style>
+  </head>
+  <body>
+    <h2>AI Annotation Bot</h2>
+    <div class="row">
+      <div class="card">
+        <h3>1) Project</h3>
+        <div class="row">
+          <div style="flex:2">
+            <label class="small">Select project</label>
+            <select id="projectSelect"></select>
+          </div>
+          <div style="flex:1; display:flex; align-items:flex-end; gap:8px;">
+            <button id="refreshBtn">Refresh</button>
+          </div>
+        </div>
+        <hr />
+        <label class="small">Create project</label>
+        <input id="projectName" placeholder="Project name" />
+        <input id="projectDesc" placeholder="Description (optional)" />
+        <button id="createProjectBtn" style="margin-top:8px;">Create</button>
+      </div>
+
+      <div class="card">
+        <h3>2) Label Schema</h3>
+        <label class="small">Select schema</label>
+        <select id="schemaSelect"></select>
+
+        <hr />
+        <label class="small">Create schema (labels: one per line)</label>
+        <input id="schemaName" placeholder="Schema name (e.g., Sentiment v1)" />
+        <textarea id="schemaLabels" rows="5" placeholder="POSITIVE&#10;NEGATIVE&#10;NEUTRAL"></textarea>
+        <textarea id="schemaGuidelines" rows="4" placeholder="Guidelines (optional)"></textarea>
+        <button id="createSchemaBtn" style="margin-top:8px;">Create</button>
+      </div>
+
+      <div class="card">
+        <h3>3) Items</h3>
+        <label class="small">Add item</label>
+        <input id="externalId" placeholder="external_id (optional)" />
+        <textarea id="itemText" rows="6" placeholder="Paste text here"></textarea>
+        <textarea id="itemMeta" rows="3" placeholder='meta JSON (optional), e.g. {"source":"email"}'></textarea>
+        <button id="addItemBtn" style="margin-top:8px;">Add</button>
+
+        <hr />
+        <div class="row">
+          <div style="flex:1">
+            <label class="small">Task</label>
+            <select id="taskSelect">
+              <option value="classification">classification</option>
+              <option value="spans">spans</option>
+            </select>
+          </div>
+          <div style="flex:2; display:flex; align-items:flex-end; gap:8px;">
+            <button id="loadItemsBtn">Load items</button>
+          </div>
+        </div>
+        <div class="items" id="itemsBox"></div>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:12px;">
+      <div class="card">
+        <h3>4) Suggest + Annotate</h3>
+        <div class="small">Selected item:</div>
+        <div id="selectedInfo" class="small"></div>
+
+        <div class="row" style="margin-top:8px;">
+          <button id="suggestBtn">Get AI suggestion</button>
+          <button id="loadAnnBtn">Load saved annotation</button>
+          <button id="saveAnnBtn">Save annotation</button>
+        </div>
+
+        <div class="small" style="margin-top:10px;">Suggestion / Annotation JSON</div>
+        <textarea id="payloadBox" rows="12"></textarea>
+
+        <div class="small" style="margin-top:10px;">Export</div>
+        <button id="exportBtn">Export (JSON)</button>
+        <pre id="exportOut"></pre>
+      </div>
+    </div>
+
+    <script>
+      const api = (path, opts={}) => fetch(path, {headers: {"Content-Type":"application/json"}, ...opts});
+      const $ = (id) => document.getElementById(id);
+
+      let state = { projectId: null, schemaId: null, selectedItemId: null };
+
+      function safeJsonParse(s, fallback) {
+        try { return JSON.parse(s); } catch { return fallback; }
+      }
+
+      async function refreshProjects() {
+        const r = await api("/api/projects");
+        const arr = await r.json();
+        const sel = $("projectSelect");
+        sel.innerHTML = "";
+        for (const p of arr) {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = `${p.name} (#${p.id})`;
+          sel.appendChild(opt);
+        }
+        if (arr.length) {
+          state.projectId = Number(sel.value);
+        } else {
+          state.projectId = null;
+        }
+        await refreshSchemas();
+      }
+
+      async function refreshSchemas() {
+        const sel = $("schemaSelect");
+        sel.innerHTML = "";
+        state.schemaId = null;
+        if (!state.projectId) return;
+        const r = await api(`/api/projects/${state.projectId}/schemas`);
+        const arr = await r.json();
+        for (const s of arr) {
+          const opt = document.createElement("option");
+          opt.value = s.id;
+          opt.textContent = `${s.name} (#${s.id})`;
+          sel.appendChild(opt);
+        }
+        if (arr.length) state.schemaId = Number(sel.value);
+      }
+
+      async function createProject() {
+        const name = $("projectName").value.trim();
+        const description = $("projectDesc").value.trim();
+        if (!name) return;
+        const r = await api("/api/projects", {method:"POST", body: JSON.stringify({name, description})});
+        if (!r.ok) return;
+        $("projectName").value = "";
+        $("projectDesc").value = "";
+        await refreshProjects();
+      }
+
+      async function createSchema() {
+        if (!state.projectId) return;
+        const name = $("schemaName").value.trim();
+        const labels = $("schemaLabels").value;
+        const guidelines = $("schemaGuidelines").value;
+        if (!name) return;
+        const r = await api(`/api/projects/${state.projectId}/schemas`, {method:"POST", body: JSON.stringify({name, labels, guidelines})});
+        if (!r.ok) return;
+        $("schemaName").value = "";
+        await refreshSchemas();
+      }
+
+      async function addItem() {
+        if (!state.projectId) return;
+        const external_id = $("externalId").value.trim();
+        const text = $("itemText").value;
+        const meta = safeJsonParse($("itemMeta").value || "{}", {});
+        if (!text.trim()) return;
+        const r = await api(`/api/projects/${state.projectId}/items`, {method:"POST", body: JSON.stringify({external_id, text, meta})});
+        if (!r.ok) return;
+        $("externalId").value = "";
+        $("itemText").value = "";
+        $("itemMeta").value = "";
+        await loadItems();
+      }
+
+      async function loadItems() {
+        if (!state.projectId) return;
+        const r = await api(`/api/projects/${state.projectId}/items?limit=100&offset=0`);
+        const arr = await r.json();
+        const box = $("itemsBox");
+        box.innerHTML = "";
+        for (const it of arr) {
+          const div = document.createElement("div");
+          div.className = "item";
+          div.dataset.itemId = it.id;
+          div.textContent = `#${it.id} ${it.external_id ? "["+it.external_id+"] " : ""}${it.text.slice(0, 80).replaceAll("\n"," ")}${it.text.length>80?"…":""}`;
+          div.onclick = () => selectItem(it);
+          box.appendChild(div);
+        }
+      }
+
+      function selectItem(it) {
+        state.selectedItemId = it.id;
+        $("selectedInfo").textContent = `item_id=${it.id}, external_id=${it.external_id || ""}`;
+        for (const el of document.querySelectorAll(".item")) el.classList.remove("active");
+        const active = document.querySelector(`.item[data-item-id="${it.id}"]`);
+        if (active) active.classList.add("active");
+      }
+
+      async function suggest() {
+        if (!state.selectedItemId || !state.schemaId) return;
+        const task = $("taskSelect").value;
+        const r = await api(`/api/suggestions?item_id=${state.selectedItemId}&schema_id=${state.schemaId}&task=${task}`, {method:"POST"});
+        if (!r.ok) return;
+        const sug = await r.json();
+        $("payloadBox").value = sug.payload_json;
+      }
+
+      async function loadAnnotation() {
+        if (!state.selectedItemId || !state.schemaId) return;
+        const r = await api(`/api/annotations?item_id=${state.selectedItemId}&schema_id=${state.schemaId}`);
+        if (!r.ok) return;
+        const ann = await r.json();
+        $("payloadBox").value = ann.payload_json;
+      }
+
+      async function saveAnnotation() {
+        if (!state.selectedItemId || !state.schemaId) return;
+        const payload = safeJsonParse($("payloadBox").value, null);
+        if (!payload) return;
+        const r = await api(`/api/annotations?item_id=${state.selectedItemId}&schema_id=${state.schemaId}`,
+          {
+            method:"PUT",
+            body: JSON.stringify({payload, annotator:"human"})
+          }
+        );
+        if (!r.ok) return;
+        const ann = await r.json();
+        $("payloadBox").value = ann.payload_json;
+      }
+
+      async function exportData() {
+        if (!state.projectId || !state.schemaId) return;
+        const r = await api(`/api/export?project_id=${state.projectId}&schema_id=${state.schemaId}&limit=1000&offset=0`);
+        if (!r.ok) return;
+        const data = await r.json();
+        $("exportOut").textContent = JSON.stringify(data, null, 2);
+      }
+
+      $("refreshBtn").onclick = refreshProjects;
+      $("createProjectBtn").onclick = createProject;
+      $("createSchemaBtn").onclick = createSchema;
+      $("addItemBtn").onclick = addItem;
+      $("loadItemsBtn").onclick = loadItems;
+      $("suggestBtn").onclick = suggest;
+      $("loadAnnBtn").onclick = loadAnnotation;
+      $("saveAnnBtn").onclick = saveAnnotation;
+      $("exportBtn").onclick = exportData;
+
+      $("projectSelect").onchange = async () => {
+        state.projectId = Number($("projectSelect").value);
+        await refreshSchemas();
+      };
+      $("schemaSelect").onchange = () => {
+        state.schemaId = Number($("schemaSelect").value);
+      };
+
+      refreshProjects();
+    </script>
+  </body>
+</html>
